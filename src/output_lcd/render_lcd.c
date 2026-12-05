@@ -136,6 +136,14 @@ void epd_lcd_get_timing(int* average,int* minimum,int* maximum) {
     *maximum=__atomic_load_n(&last_phase_maximum,__ATOMIC_RELAXED);
 }
 
+// FreeInk: phases the last update ran and how long they took together, in
+// microseconds. What epd_draw_base took beyond this is its preparation.
+static int last_cycle_phases, last_cycle_us;
+void epd_lcd_get_cycle(int* phases, int* cycle_us) {
+    *phases=__atomic_load_n(&last_cycle_phases,__ATOMIC_RELAXED);
+    *cycle_us=__atomic_load_n(&last_cycle_us,__ATOMIC_RELAXED);
+}
+
 static void pace_phase(int64_t phase_start_us, int min_phase_us) {
     for (;;) {
         if (esp_timer_get_time() - phase_start_us >= min_phase_us) {
@@ -268,6 +276,8 @@ void lcd_do_update(RenderContext_t* ctx) {
     epd_lcd_frame_done_cb(NULL, NULL);
 
     epd_set_mode(0);
+    __atomic_store_n(&last_cycle_phases,completed_frames,__ATOMIC_RELAXED);
+    __atomic_store_n(&last_cycle_us,(int)(esp_timer_get_time()-cycle_start),__ATOMIC_RELAXED);
     if (periods >= 8 && !ctx->error && !ctx->spatial_luts) {
         s_plain_period_us = (int)(period_total/periods);
     }

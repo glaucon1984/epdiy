@@ -23,6 +23,14 @@
 
 static bool already_initialized = 0;
 
+// FreeInk: where the last update's time went, in microseconds.
+static int s_last_diff_us, s_last_draw_us, s_last_copy_us;
+void epd_hl_last_timing(int* diff_us, int* draw_us, int* copy_us) {
+    *diff_us = s_last_diff_us;
+    *draw_us = s_last_draw_us;
+    *copy_us = s_last_copy_us;
+}
+
 EpdiyHighlevelState epd_hl_init(const EpdWaveform* waveform) {
     assert(!already_initialized);
     if (waveform == NULL) {
@@ -91,6 +99,7 @@ enum EpdDrawError epd_hl_update_screen_full(
 
     EpdRect area = epd_full_screen();
     uint32_t ts = esp_timer_get_time() / 1000;
+    const int64_t us0 = esp_timer_get_time();
 
     epd_difference_image_cropped(
         state->front_fb,
@@ -109,6 +118,7 @@ enum EpdDrawError epd_hl_update_screen_full(
     memset(state->dirty_columns, 0xFF, col_bytes);
 
     uint32_t t1 = esp_timer_get_time() / 1000;
+    const int64_t us1 = esp_timer_get_time();
 
     EpdRect full = epd_full_screen();
     ESP_LOGI(
@@ -131,11 +141,15 @@ enum EpdDrawError epd_hl_update_screen_full(
     );
 
     uint32_t t2 = esp_timer_get_time() / 1000;
+    const int64_t us2 = esp_timer_get_time();
 
     int fb_size = col_bytes * fb_height;
     if (err == EPD_DRAW_SUCCESS) memcpy(state->back_fb, state->front_fb, fb_size);
 
     uint32_t t3 = esp_timer_get_time() / 1000;
+    s_last_diff_us = (int)(us1 - us0);
+    s_last_draw_us = (int)(us2 - us1);
+    s_last_copy_us = (int)(esp_timer_get_time() - us2);
 
     ESP_LOGI(
         "epdiy",

@@ -44,6 +44,17 @@ stays LGPL-3.0, as does this fork (`LICENSE`).
     pixel is driven as long as without the wipe.
   - `epd_lcd_get_feed_cost()`: what a row cost the slower line producer in the
     last draw (one row in 16 is timed).
+- `src/waveforms/my_waveform.c`: `my_waveform_fast_start()`, the trimmed GC16
+  with every transition starting in the table's first phase instead of ending
+  in its last. Each level pair keeps the sequence the trimmed table gives it
+  (compared on a PC for all 256 pairs), so a pixel is driven as before, only
+  earlier: black-to-white and white-to-black no longer wait about eleven phases
+  for the pairs with the longest sequence. Unchanged black and white get their
+  top-up after the black/white changes. A frame of text with two edge greys
+  runs 29 phases where the trimmed table runs 31.
+- Timing of the last draw, for a consumer's log: `epd_hl_last_timing()`
+  (difference image, draw, buffer copy) and `epd_lcd_get_cycle()` (phases run
+  and their total time).
 - `src/displays.c`: only the `E0470A14_AF` panel, so the built-in waveform
   tables are not linked.
 - `src/waveforms/my_*`: the vendor's E0470A14-AF waveforms. `my_gray8_*.h` are

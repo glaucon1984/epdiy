@@ -154,6 +154,81 @@ const EpdWaveform* my_waveform_fast(void) {
     return s_fast_gc_phases.luts ? &s_fast_waveform : NULL;
 }
 
+// FreeInk: the trimmed GC with every transition starting at the table's first
+// phase instead of ending at its last. Each pair keeps its own sequence, so a
+// pixel is driven exactly as by the trimmed table, only earlier. On a page of
+// text the black and white pixels then start to change in the frame's first
+// phase; in the trimmed table they wait about eleven phases for the few
+// pixels with the longest sequence (a gray edge where the old page had ink),
+// and nothing visible happens meanwhile. The top-up of unchanged black and
+// white follows the black/white changes instead of closing the frame.
+static EpdWaveformPhases s_start_gc_phases = { .phases = 0 };
+static const EpdWaveformPhases* s_start_gc_ranges[] = { &s_start_gc_phases };
+static const EpdWaveformMode s_start_gc_mode = {
+    .type = 2, .temp_ranges = 1, .range_data = s_start_gc_ranges,
+};
+static const EpdWaveformMode* s_start_modes[] = {
+    &s_du_mode, &s_start_gc_mode, &s_fast_gl_mode,
+};
+static const EpdWaveform s_start_waveform = {
+    .num_modes = 3, .num_temp_ranges = 1,
+    .mode_data = s_start_modes, .temp_intervals = my_waveform_intervals,
+};
+
+const EpdWaveform* my_waveform_fast_start(void) {
+    return s_start_gc_phases.phases > 0 ? &s_start_waveform : NULL;
+}
+
+// First and last phase of `src` that drive the pair; false when none does.
+static bool active_span(const uint8_t (*src)[16][4], int frames, int to, int from, int* first, int* last) {
+    *first = -1;
+    for (int f = 0; f < frames; ++f) {
+        if (lut_get(src, f, to, from) == 0) continue;
+        if (*first < 0) *first = f;
+        *last = f;
+    }
+    return *first >= 0;
+}
+
+// Builds the start-aligned table from `src` (`frames` phases) into `dst`, which
+// has room for `frames` phases. Returns its phase count, 0 if it would not fit.
+static int start_align_build(const uint8_t (*src)[16][4], int frames, uint8_t (*dst)[16][4]) {
+    int first, last;
+    int longest = 0;
+    int top_up = 0;
+    for (int to = 0; to < 16; ++to) {
+        for (int from = 0; from < 16; ++from) {
+            if (!active_span(src, frames, to, from, &first, &last)) continue;
+            const int length = last - first + 1;
+            if (to == from) {
+                if (length > top_up) top_up = length;
+            } else if (length > longest) {
+                longest = length;
+            }
+        }
+    }
+    // Unchanged pixels are topped up once black to white and white to black are done.
+    int top_up_at = 0;
+    if (active_span(src, frames, 15, 0, &first, &last)) top_up_at = last - first + 1;
+    if (active_span(src, frames, 0, 15, &first, &last) && last - first + 1 > top_up_at) {
+        top_up_at = last - first + 1;
+    }
+    if (top_up_at + top_up > longest) longest = top_up_at + top_up;
+    const int phases = longest + 1;  // one closing hold phase, as the trimmed table has
+    if (phases > frames) return 0;
+    memset(dst, 0, (size_t)frames * 16 * 4);
+    for (int to = 0; to < 16; ++to) {
+        for (int from = 0; from < 16; ++from) {
+            if (!active_span(src, frames, to, from, &first, &last)) continue;
+            const int at = to == from ? top_up_at : 0;
+            for (int f = first; f <= last; ++f) {
+                lut_or(dst, at + f - first, to, from, lut_get(src, f, to, from));
+            }
+        }
+    }
+    return phases;
+}
+
 // Reinforce both unchanged endpoints twice to reduce transition residue.
 static void gc16_reinforce_same_color(uint8_t (*data)[16][4], int frames) {
     assert(frames >= 3);
@@ -351,6 +426,14 @@ void my_waveform_init(void) {
     gl16_white_tick(data + MY_FULL_GC16_FRAMES, gl);
     s_fast_gc_phases.luts = (const uint8_t*)data;
     s_fast_gl_phases.luts = (const uint8_t*)(data + MY_FULL_GC16_FRAMES);
+
+    // FreeInk: the start-aligned copy of the finished trimmed GC.
+    uint8_t (*start)[16][4] = heap_caps_malloc(sizeof(s_gc16_data), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (start) {
+        const int phases = start_align_build(data, gc, start);
+        s_start_gc_phases.luts = (const uint8_t*)start;
+        s_start_gc_phases.phases = phases;
+    }
 }
 
 // Extreme GL uses eight optical grays; GC always uses the 16-gray profiles.

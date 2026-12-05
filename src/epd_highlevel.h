@@ -163,6 +163,13 @@ void epd_fullclear(EpdiyHighlevelState* state, int temperature);
  */
 void epd_hl_waveform(EpdiyHighlevelState* state, const EpdWaveform* waveform);
 
+/**
+ * FreeInk: where the time of the last epd_hl_update_screen_full() went, in
+ * microseconds: building the difference image, drawing it (epd_draw_base), and
+ * copying the front buffer to the back buffer.
+ */
+void epd_hl_last_timing(int* diff_us, int* draw_us, int* copy_us);
+
 #ifdef __cplusplus
 }
 #endif

@@ -9,6 +9,13 @@ extern const EpdWaveform MY_WAVEFORM;
 void my_waveform_init(void);
 // Balanced: trimmed GC/GL (36/37 phases), unchanged DU; NULL if unavailable.
 const EpdWaveform* my_waveform_fast(void);
+// FreeInk: the trimmed GC with every transition starting at the table's first
+// phase instead of ending at its last, so the changes that take fewest phases
+// (white to black, black to white) are seen first instead of waiting for the
+// longest. Each pair has the sequence the trimmed table gives it; unchanged
+// black and white get their top-up after the black/white changes. DU and GL
+// are the trimmed table's. NULL if unavailable.
+const EpdWaveform* my_waveform_fast_start(void);
 // Tunable 16-level GC, for calibrating gray levels on the glass. Every pixel
 // that changes is first cleared to white and then driven to its level from
 // white, so each level is defined by its own three numbers. levels[] is
