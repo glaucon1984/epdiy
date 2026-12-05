@@ -66,6 +66,18 @@ typedef struct {
     uint8_t* spatial_luts;
     uint8_t* spatial_bands;
     bool spatial_by_y;
+    // FreeInk: the compact wipe (see spatial_wipe.h). The page as two 4-bit
+    // pair codes a byte, half a frame buffer row per row; NULL keeps the
+    // per-pixel band lookup above. Its ten phase tables are in spatial_luts.
+    const uint8_t* spatial_packed;
+    // The target/old pair each code stands for, and how many there are.
+    uint8_t spatial_pair_of[16];
+    int spatial_pairs;
+    // First phase of the cycle and the table's phase count: a band outside
+    // them is not driven.
+    int spatial_first_frame;
+    int spatial_phases;
+    bool spatial_reverse;
 
     /// LUT lookup function. Must not be NULL.
     lut_func_t lut_lookup_func;

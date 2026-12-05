@@ -3,14 +3,54 @@
 #include <stdint.h>
 
 // Actual target/old gray pairs remain intact. Each band starts one phase later.
-static inline void epd_spatial_build(uint8_t* luts,const EpdWaveformPhases* phases,int frame) {
+// FreeInk: drive_white (MODE_SPATIAL_DRIVE_WHITE) keeps the table's action for
+// a pixel that stays white; without it that pixel is left undriven.
+static inline void epd_spatial_build(uint8_t* luts,const EpdWaveformPhases* phases,int frame,int drive_white) {
     for(int band=0;band<10;++band) for(int target=0;target<16;++target) for(int old=0;old<16;++old) {
         const int local=frame-band;
         int action=0;
-        if(local>=0 && local<phases->phases && !(target==15 && old==15))
+        if(local>=0 && local<phases->phases && (drive_white || !(target==15 && old==15)))
             action=(phases->luts[(local*16+target)*4+old/4]>>(6-2*(old&3)))&3;
         luts[band*256+target*16+old]=action;
     }
+}
+// FreeInk: the compact wipe. The band lookup below takes a load and a shift for
+// every pixel and reads a byte per pixel from PSRAM; on the S31 at 20 MHz that
+// is more than a line producer has, and the stream underruns in the first phase.
+// A page with at most 16 different target/old pairs (text, with or without two
+// edge grays) is instead packed to a 4-bit code per pixel, and each phase gets a
+// 256-byte table from a byte of two codes to their four bits of panel data. Half
+// the bytes come from PSRAM and the ten tables stay in the cache.
+#define EPD_COMPACT_PAIRS 16
+// Numbers the pairs marked in present[256]. Returns their count, or -1 when
+// there are more than EPD_COMPACT_PAIRS.
+static inline int epd_compact_codes(const uint8_t* present,uint8_t* code_of,uint8_t* pair_of) {
+    int count=0;
+    for(int i=0;i<256;++i) {
+        code_of[i]=0;
+        if(!present[i]) continue;
+        if(count==EPD_COMPACT_PAIRS) return -1;
+        code_of[i]=(uint8_t)count;
+        pair_of[count++]=(uint8_t)i;
+    }
+    return count;
+}
+// The table of one phase: entry (code1<<4)|code0 holds the action of the first
+// pixel in bits 3:2 and of the second in bits 1:0, as the S31 pair lookup does.
+static inline void epd_compact_build(uint8_t* table,const EpdWaveformPhases* phases,int frame,
+                                     const uint8_t* pair_of,int count,int drive_white) {
+    uint8_t action[EPD_COMPACT_PAIRS]={0};
+    for(int c=0;c<count;++c) {
+        const int target=pair_of[c]>>4, old=pair_of[c]&15;
+        if(drive_white || !(target==15 && old==15))
+            action[c]=(phases->luts[(frame*16+target)*4+old/4]>>(6-2*(old&3)))&3;
+    }
+    for(int i=0;i<256;++i) table[i]=(uint8_t)(action[i&15]<<2|action[i>>4]);
+}
+// `bytes` bytes of panel data from 2*bytes bytes of codes.
+static inline __attribute__((always_inline)) void epd_compact_span(const uint8_t* codes,uint8_t* output,
+                                                               int bytes,const uint8_t* table) {
+    for(int i=0;i<bytes;++i) output[i]=(uint8_t)(table[codes[2*i]]<<4|table[codes[2*i+1]]);
 }
 static inline void epd_spatial_bands(uint8_t* bands,int size,int reverse) {
     for(int i=0;i<size;++i) bands[i]=(reverse ? size-1-i : i)*10/size;

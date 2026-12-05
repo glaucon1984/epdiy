@@ -136,13 +136,33 @@ void epd_lcd_get_timing(int* average,int* minimum,int* maximum) {
     *maximum=__atomic_load_n(&last_phase_maximum,__ATOMIC_RELAXED);
 }
 
-static void pace_phase(int64_t phase_start_us) {
+static void pace_phase(int64_t phase_start_us, int min_phase_us) {
     for (;;) {
-        if (esp_timer_get_time() - phase_start_us >= EPD_MIN_PHASE_US) {
+        if (esp_timer_get_time() - phase_start_us >= min_phase_us) {
             break;
         }
         vTaskDelay(0);
     }
+}
+
+// FreeInk: average phase period of the last plain full-waveform draw. The
+// compact wipe prepares a phase faster, which would shorten its phases and so
+// drive each pixel for less time; it is paced to this instead.
+static int s_plain_period_us;
+
+// FreeInk: time the line producers spent turning a row into panel data during
+// the last draw, sampled on one row in 16. The slower producer's average, in
+// tenths of a microsecond; 0 if nothing was sampled.
+static int64_t s_feed_us[NUM_RENDER_THREADS];
+static int s_feed_samples[NUM_RENDER_THREADS];
+void epd_lcd_get_feed_cost(int* tenth_us_per_row) {
+    int worst = 0;
+    for (int i = 0; i < NUM_RENDER_THREADS; i++) {
+        if (s_feed_samples[i] <= 0) continue;
+        const int cost = (int)(s_feed_us[i] * 10 / s_feed_samples[i]);
+        if (cost > worst) worst = cost;
+    }
+    *tenth_us_per_row = worst;
 }
 
 void lcd_do_update(RenderContext_t* ctx) {
@@ -158,6 +178,10 @@ void lcd_do_update(RenderContext_t* ctx) {
     int64_t scan_total=0;
     int scan_min=INT32_MAX,scan_max=0,eof_gap_max=0,eof_work_max=0;
     ctx->fault_reason=0;
+    for (int i = 0; i < NUM_RENDER_THREADS; i++) {
+        s_feed_us[i] = 0;
+        s_feed_samples[i] = 0;
+    }
     epd_set_mode(1);
     ESP_LOGD("epd_lcd", "update %d frames, lines=%d (stream pace=%dus)", ctx->cycle_frames,
              ctx->lines_total, EPD_MIN_PHASE_US);
@@ -203,7 +227,8 @@ void lcd_do_update(RenderContext_t* ctx) {
             }
         }
 
-        pace_phase(phase_start);
+        pace_phase(phase_start, ctx->spatial_packed && s_plain_period_us > EPD_MIN_PHASE_US
+                                    ? s_plain_period_us : EPD_MIN_PHASE_US);
 
         const int64_t period_us = esp_timer_get_time() - t0;
         if ((k & 3) == 0 || k + 1 == ctx->cycle_frames) {
@@ -243,6 +268,9 @@ void lcd_do_update(RenderContext_t* ctx) {
     epd_lcd_frame_done_cb(NULL, NULL);
 
     epd_set_mode(0);
+    if (periods >= 8 && !ctx->error && !ctx->spatial_luts) {
+        s_plain_period_us = (int)(period_total/periods);
+    }
     if (periods) {
         __atomic_store_n(&last_phase_average,(int)(period_total/periods),__ATOMIC_RELAXED);
         __atomic_store_n(&last_phase_minimum,period_min,__ATOMIC_RELAXED);
@@ -342,6 +370,39 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
 
 #define int_min(a, b) (((a) < (b)) ? (a) : (b))
 
+// FreeInk: one stretch of a row of the compact wipe (spatial_wipe.h), `pixels`
+// wide from pixel x0. Band `band` is in phase current_frame - band and uses the
+// table built when band 0 was in it; a band that has not started, or has
+// finished, is not driven.
+static inline __attribute__((always_inline)) void spatial_compact_span(
+    RenderContext_t* ctx, const uint8_t* codes, uint8_t* out, int x0, int pixels, int band
+) {
+    const int local = ctx->current_frame - band;
+    if (local < ctx->spatial_first_frame || local >= ctx->spatial_phases) {
+        memset(out + x0 / 4, 0x00, pixels / 4);
+        return;
+    }
+    epd_compact_span(codes + x0 / 2, out + x0 / 4, pixels / 4, ctx->spatial_luts + (local % 10) * 256);
+}
+
+static inline __attribute__((always_inline)) void spatial_compact_line(
+    RenderContext_t* ctx, uint8_t* out, int row
+) {
+    const int width = ctx->display_width;
+    const uint8_t* codes = ctx->spatial_packed + (size_t)row * (width / 2);
+    if (ctx->spatial_by_y) {
+        spatial_compact_span(ctx, codes, out, 0, width, ctx->spatial_bands[row]);
+        return;
+    }
+    // Bands along the row, cut on 4-pixel boundaries: one output byte each.
+    int x0 = 0;
+    for (int k = 0; k < 10; k++) {
+        const int x1 = k == 9 ? width : ((k + 1) * width / 10) & ~3;
+        spatial_compact_span(ctx, codes, out, x0, x1 - x0, ctx->spatial_reverse ? 9 - k : k);
+        x0 = x1;
+    }
+}
+
 // 预填够 bounce 再开扫；太少易欠载，太多则短队列在开扫前会堵死
 // S31 uses C LUT feeding instead of Pico's Xtensa SIMD. The 64-line profile
 // underruns during concurrent audio. Alternate producers to prefill 192 rows
@@ -440,10 +501,18 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
             }
         }
 
-        if(ctx->spatial_luts) epd_spatial_line((const uint8_t*)lp,buf,ctx->display_width,
+        // FreeInk: time one row in 16 (see epd_lcd_get_feed_cost).
+        const bool timed = (l & 30) == 0;
+        const int64_t convert_start = timed ? esp_timer_get_time() : 0;
+        if(ctx->spatial_packed) spatial_compact_line(ctx,buf,l);
+        else if(ctx->spatial_luts) epd_spatial_line((const uint8_t*)lp,buf,ctx->display_width,
             ctx->spatial_luts,ctx->spatial_bands,ctx->spatial_by_y,l);
         else ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
         epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
+        if (timed) {
+            s_feed_us[thread_id] += esp_timer_get_time() - convert_start;
+            s_feed_samples[thread_id]++;
+        }
         lq_commit(lq);
         __atomic_store_n(&ctx->line_ready[l],1,__ATOMIC_RELEASE);
     }

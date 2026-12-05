@@ -114,6 +114,10 @@ enum EpdDrawMode {
     MODE_FORCE_NO_PIE = 0x800,
     // S31 full-screen gray wipe/reveal; bits 13..14 encode UI orientation.
     MODE_SPATIAL_WIPE_GL = 0x1000,
+    // FreeInk, with MODE_SPATIAL_WIPE_GL: a pixel that stays white is driven as
+    // the table says. Without it the wipe leaves white-to-white undriven, which
+    // would drop a table's reinforcement of unchanged white.
+    MODE_SPATIAL_DRIVE_WHITE = 0x10000,
     // 普通差分刷新屏蔽同色驱动，DU 允许保留黑→黑补黑。
     // 全刷、恢复、测试及调理动画不使用此标记。
     MODE_SKIP_UNCHANGED = 0x8000,

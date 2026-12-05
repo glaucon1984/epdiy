@@ -84,7 +84,16 @@ void IRAM_ATTR prepare_context_for_next_frame(RenderContext_t* ctx) {
         = ctx->waveform->mode_data[ctx->waveform_index]->range_data[ctx->waveform_range];
 
     assert(ctx->lut_build_func != NULL);
-    if(ctx->spatial_luts) epd_spatial_build(ctx->spatial_luts,phases,ctx->current_frame);
+    if(ctx->spatial_packed) {
+        // FreeInk: the table of the phase band 0 enters. Band b is in phase
+        // frame - b and uses the table built b frames ago, so ten are kept;
+        // past the last phase none is new.
+        const int f=ctx->current_frame;
+        if(f<phases->phases)
+            epd_compact_build(ctx->spatial_luts+(f%10)*256,phases,f,ctx->spatial_pair_of,
+                              ctx->spatial_pairs,(ctx->mode & MODE_SPATIAL_DRIVE_WHITE)!=0);
+    } else if(ctx->spatial_luts) epd_spatial_build(ctx->spatial_luts,phases,ctx->current_frame,
+        (ctx->mode & MODE_SPATIAL_DRIVE_WHITE)!=0);
     else ctx->lut_build_func(ctx->conversion_lut, phases, ctx->current_frame);
 
     ctx->lines_prepared = 0;

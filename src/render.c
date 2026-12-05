@@ -254,6 +254,16 @@ static int trailing_skip_frames(const EpdWaveformPhases* phases, enum EpdDrawMod
     return end < phases->phases ? phases->phases - end : 0;
 }
 
+// FreeInk: the page for the compact wipe (spatial_wipe.h): two pair codes a
+// byte, the first pixel's in the low nibble.
+__attribute__((optimize("O3"))) static void compact_pack(
+    const uint8_t* data, uint8_t* packed, size_t pixels, const uint8_t* code_of
+) {
+    for (size_t i = 0; i < pixels / 2; i++) {
+        packed[i] = (uint8_t)(code_of[data[2 * i]] | code_of[data[2 * i + 1]] << 4);
+    }
+}
+
 /// Rounded up display height for even division into multi-line buffers.
 static inline int rounded_display_height() {
     return (((epd_height() + 7) / 8) * 8);
@@ -334,6 +344,7 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     }
     render_context.spatial_luts=NULL;
     render_context.spatial_bands=NULL;
+    render_context.spatial_packed=NULL;
     if(mode & MODE_SPATIAL_WIPE_GL) {
 #if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(RENDER_METHOD_LCD)
         if(!(mode & MODE_PACKING_1PPB_DIFFERENCE) || !waveform_phases ||
@@ -352,6 +363,8 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
         }
         epd_spatial_bands(render_context.spatial_bands,axis,orient==0 || orient==2);
         frame_count+=9;
+        render_context.spatial_reverse=orient==0 || orient==2;
+        render_context.spatial_phases=waveform_phases->phases;
 #else
         return EPD_DRAW_LOOKUP_NOT_IMPLEMENTED;
 #endif
@@ -374,8 +387,13 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.lines_total = rounded_display_height();
     int skip = 0;
     int tail = 0;
+    bool present_known = false;
+    // FreeInk: a spatial wipe skips the same phases. Band b runs phase
+    // frame - b, so it idles until frame skip + b and the nine frames added
+    // above still carry the last band to its final phase.
     if (s_leading_skip_enabled && waveform_phases != NULL && waveform_phases->phases > 1
-        && (mode & MODE_PACKING_1PPB_DIFFERENCE) && !render_context.spatial_luts) {
+        && (mode & MODE_PACKING_1PPB_DIFFERENCE)) {
+        present_known = true;
         skip = leading_skip_frames(waveform_phases, data, area, mode);
         tail = trailing_skip_frames(waveform_phases, mode);
         if (skip + tail >= frame_count) tail = frame_count - skip - 1;
@@ -383,6 +401,33 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     }
     s_last_leading_skip = skip;
     s_present_for = NULL;
+    render_context.spatial_first_frame = skip;
+    if (render_context.spatial_luts) {
+        // FreeInk: the compact wipe, when the page has few enough pairs
+        // (s_present is as leading_skip_frames left it). The packed page is
+        // half a frame buffer of PSRAM, allocated at the first wipe and kept.
+        if (present_known) {
+            static uint8_t* packed;
+            uint8_t code_of[256];
+            const int pairs = epd_compact_codes(s_present, code_of, render_context.spatial_pair_of);
+            const size_t pixels = (size_t)area.width * (size_t)area.height;
+            if (pairs >= 0 && !packed) {
+                packed = heap_caps_malloc(pixels / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            }
+            if (pairs >= 0 && packed) {
+                compact_pack(data, packed, pixels, code_of);
+                render_context.spatial_packed = packed;
+                render_context.spatial_pairs = pairs;
+            }
+        }
+        // A caller that set MODE_SPATIAL_DRIVE_WHITE wants the compact wipe or
+        // none: the band lookup would start the frame and fail in it.
+        if (!render_context.spatial_packed && (mode & MODE_SPATIAL_DRIVE_WHITE)) {
+            free(render_context.spatial_luts);free(render_context.spatial_bands);
+            render_context.spatial_luts=render_context.spatial_bands=NULL;
+            return EPD_DRAW_LOOKUP_NOT_IMPLEMENTED;
+        }
+    }
 
     render_context.current_frame = skip;
     s_last_trailing_skip = tail;
@@ -407,6 +452,7 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
 
     free(render_context.spatial_luts);free(render_context.spatial_bands);
     render_context.spatial_luts=render_context.spatial_bands=NULL;
+    render_context.spatial_packed=NULL;
     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
         ESP_LOGE("epdiy", "line buffer underrun occurred!");
     }
