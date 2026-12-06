@@ -11,6 +11,19 @@
 
 #include "epd_highlevel.h"
 #include "epdiy.h"
+#include "output_common/prepared_frame.h"
+
+/* S31 LCD 走 AXI-GDMA，PSRAM 传输对齐 64B；16B 会对齐失败并 abort */
+#if defined(CONFIG_IDF_TARGET_ESP32S31) || defined(CONFIG_IDF_TARGET_ESP32P4)
+#define EPD_HL_FB_ALIGN 64
+#else
+#define EPD_HL_FB_ALIGN 16
+#endif
+
+// render.c
+bool _epd_interlace_line(
+    const uint8_t* to, const uint8_t* from, uint8_t* interlaced, uint8_t* col_dirtyness, int fb_width
+);
 
 #ifndef _swap_int
 #define _swap_int(a, b) \
@@ -45,12 +58,7 @@ EpdiyHighlevelState epd_hl_init(const EpdWaveform* waveform) {
         "EPDiy", "Please enable PSRAM (menuconfig → Component config → ESP PSRAM)"
     );
 #endif
-    /* S31 LCD 走 AXI-GDMA，PSRAM 传输对齐 64B；16B 会对齐失败并 abort */
-#if defined(CONFIG_IDF_TARGET_ESP32S31) || defined(CONFIG_IDF_TARGET_ESP32P4)
-    const size_t fb_align = 64;
-#else
-    const size_t fb_align = 16;
-#endif
+    const size_t fb_align = EPD_HL_FB_ALIGN;
     EpdiyHighlevelState state;
     state.back_fb = heap_caps_aligned_alloc(fb_align, fb_size, MALLOC_CAP_SPIRAM);
     assert(state.back_fb != NULL);
@@ -90,25 +98,175 @@ enum EpdDrawError epd_hl_update_screen(EpdiyHighlevelState* state, enum EpdDrawM
     return epd_hl_update_area(state, mode, temperature, epd_full_screen());
 }
 
-enum EpdDrawError epd_hl_update_screen_full(
-    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature
+// FreeInk: a frame prepared ahead (see epd_highlevel.h). Spare buffers the
+// size of front_fb and difference_fb, and the packed page of the compact wipe,
+// allocated at the first use and kept: four frame buffers of PSRAM in all.
+static struct {
+    uint8_t* front_fb;
+    uint8_t* difference_fb;
+    uint8_t* packed;
+    EpdPreparedPairs pairs;
+    // The buffers hold a whole frame against the back buffer as it is now.
+    bool ready;
+    // epd_hl_prepared_adopt() made them the state's own and nothing was drawn
+    // since: difference_fb is the front buffer against the back buffer.
+    bool adopted;
+} s_ahead;
+static int s_ahead_diff_us, s_ahead_pack_us;
+
+uint8_t* epd_hl_prepare_begin(EpdiyHighlevelState* state) {
+    assert(state != NULL);
+    s_ahead.ready = false;
+    const int fb_size = epd_width() / 2 * epd_height();
+    if (s_ahead.front_fb == NULL) {
+        s_ahead.front_fb = heap_caps_aligned_alloc(EPD_HL_FB_ALIGN, fb_size, MALLOC_CAP_SPIRAM);
+    }
+    if (s_ahead.difference_fb == NULL) {
+        s_ahead.difference_fb
+            = heap_caps_aligned_alloc(EPD_HL_FB_ALIGN, 2 * fb_size, MALLOC_CAP_SPIRAM);
+    }
+    if (s_ahead.front_fb == NULL || s_ahead.difference_fb == NULL) {
+        return NULL;
+    }
+    return s_ahead.front_fb;
+}
+
+bool epd_hl_prepare_finish(
+    EpdiyHighlevelState* state, bool pack, bool (*stop)(void* context), void* context
+) {
+    assert(state != NULL);
+    s_ahead.ready = false;
+    if (s_ahead.front_fb == NULL || s_ahead.difference_fb == NULL) {
+        return false;
+    }
+    const int width = epd_width();
+    const int height = epd_height();
+    const size_t row_bytes = width / 2;
+    const int64_t us0 = esp_timer_get_time();
+
+    // The difference image as epd_difference_image_base() builds it, with the
+    // pairs counted. dirty_columns is scratch here: every update fills it.
+    epd_prepared_reset(&s_ahead.pairs);
+    for (int y = 0; y < height; y++) {
+        if ((y & 15) == 0 && stop != NULL && stop(context)) {
+            return false;
+        }
+        const size_t offset = (size_t)y * row_bytes;
+        uint8_t* line = s_ahead.difference_fb + offset * 2;
+        _epd_interlace_line(
+            s_ahead.front_fb + offset, state->back_fb + offset, line, state->dirty_columns, width
+        );
+        epd_prepared_count(&s_ahead.pairs, line, width);
+    }
+    const int64_t us1 = esp_timer_get_time();
+
+    if (pack && epd_prepared_codes(&s_ahead.pairs) >= 0) {
+        if (s_ahead.packed == NULL) {
+            s_ahead.packed
+                = heap_caps_malloc(row_bytes * height, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (s_ahead.packed == NULL) {
+            s_ahead.pairs.pairs = -1;
+        }
+        for (int y = 0; s_ahead.pairs.pairs >= 0 && y < height; y++) {
+            if ((y & 15) == 0 && stop != NULL && stop(context)) {
+                return false;
+            }
+            const size_t offset = (size_t)y * row_bytes;
+            epd_prepared_pack(
+                &s_ahead.pairs, s_ahead.difference_fb + offset * 2, s_ahead.packed + offset, width
+            );
+        }
+    } else {
+        s_ahead.pairs.pairs = -1;
+    }
+    s_ahead_diff_us = (int)(us1 - us0);
+    s_ahead_pack_us = (int)(esp_timer_get_time() - us1);
+    s_ahead.ready = true;
+    return true;
+}
+
+void epd_hl_prepare_timing(int* diff_us, int* pack_us) {
+    *diff_us = s_ahead_diff_us;
+    *pack_us = s_ahead_pack_us;
+}
+
+bool epd_hl_prepared_ready(void) {
+    return s_ahead.ready;
+}
+
+void epd_hl_prepared_discard(void) {
+    s_ahead.ready = false;
+}
+
+void epd_hl_prepared_touch(EpdiyHighlevelState* state, size_t first, size_t bytes) {
+    assert(state != NULL);
+    if (!s_ahead.ready) {
+        return;
+    }
+    epd_prepared_touch(
+        &s_ahead.pairs,
+        s_ahead.front_fb,
+        state->back_fb,
+        s_ahead.difference_fb,
+        s_ahead.packed,
+        first,
+        bytes
+    );
+}
+
+bool epd_hl_prepared_adopt(EpdiyHighlevelState* state) {
+    assert(state != NULL);
+    if (!s_ahead.ready) {
+        return false;
+    }
+    uint8_t* front = state->front_fb;
+    uint8_t* difference = state->difference_fb;
+    state->front_fb = s_ahead.front_fb;
+    state->difference_fb = s_ahead.difference_fb;
+    s_ahead.front_fb = front;
+    s_ahead.difference_fb = difference;
+    s_ahead.ready = false;
+    s_ahead.adopted = true;
+    return true;
+}
+
+static enum EpdDrawError update_screen_full(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, bool difference_known
 ) {
     assert(state != NULL);
     // Full/recovery draws intentionally retain same-color conditioning pulses.
     mode &= ~MODE_SKIP_UNCHANGED;
+    // A draw changes the back buffer a frame prepared ahead was compared with.
+    s_ahead.ready = false;
+    s_ahead.adopted = false;
 
     EpdRect area = epd_full_screen();
     uint32_t ts = esp_timer_get_time() / 1000;
     const int64_t us0 = esp_timer_get_time();
 
-    epd_difference_image_cropped(
-        state->front_fb,
-        state->back_fb,
-        area,
-        state->difference_fb,
-        state->dirty_lines,
-        state->dirty_columns
-    );
+    if (difference_known) {
+        // FreeInk: the difference image was built ahead; hand the draw the
+        // pairs it holds and its packed page.
+        uint8_t present[256];
+        epd_prepared_present(&s_ahead.pairs, present);
+        epd_draw_base_known(
+            state->difference_fb,
+            present,
+            s_ahead.pairs.pairs >= 0 ? s_ahead.packed : NULL,
+            s_ahead.pairs.pair_of,
+            s_ahead.pairs.pairs
+        );
+    } else {
+        epd_difference_image_cropped(
+            state->front_fb,
+            state->back_fb,
+            area,
+            state->difference_fb,
+            state->dirty_lines,
+            state->dirty_columns
+        );
+    }
 
     int fb_height = epd_height();
     int col_bytes = epd_width() / 2;
@@ -143,6 +301,11 @@ enum EpdDrawError epd_hl_update_screen_full(
     uint32_t t2 = esp_timer_get_time() / 1000;
     const int64_t us2 = esp_timer_get_time();
 
+    // FreeInk: a draw refused before anything was driven (a wipe the compact
+    // lookup cannot take) leaves an adopted difference image standing for the
+    // caller's plain attempt.
+    if (difference_known && err == EPD_DRAW_LOOKUP_NOT_IMPLEMENTED) s_ahead.adopted = true;
+
     int fb_size = col_bytes * fb_height;
     if (err == EPD_DRAW_SUCCESS) memcpy(state->back_fb, state->front_fb, fb_size);
 
@@ -160,6 +323,18 @@ enum EpdDrawError epd_hl_update_screen_full(
         t3 - ts
     );
     return err;
+}
+
+enum EpdDrawError epd_hl_update_screen_full(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature
+) {
+    return update_screen_full(state, mode, temperature, false);
+}
+
+enum EpdDrawError epd_hl_update_screen_adopted(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature
+) {
+    return update_screen_full(state, mode, temperature, s_ahead.adopted);
 }
 
 enum EpdDrawError epd_hl_update_screen_from_white(
@@ -218,6 +393,9 @@ EpdRect _inverse_rotated_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
 
 enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect area) {
     assert(state != NULL);
+    // A draw changes the back buffer a frame prepared ahead was compared with.
+    s_ahead.ready = false;
+    s_ahead.adopted = false;
     // Not right to rotate here since this copies part of buffer directly
 
     // Check rotation FIX

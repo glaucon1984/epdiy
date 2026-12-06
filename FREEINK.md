@@ -52,6 +52,35 @@ stays LGPL-3.0, as does this fork (`LICENSE`).
   for the pairs with the longest sequence. Unchanged black and white get their
   top-up after the black/white changes. A frame of text with two edge greys
   runs 29 phases where the trimmed table runs 31.
+- A frame prepared ahead (`src/output_common/prepared_frame.h`,
+  `src/highlevel.c`, `src/render.c`). Before its first phase
+  `epd_hl_update_screen_full()` builds the difference image, notes which
+  target/old pairs it holds and, for a wipe, packs the page: about 120 ms for a
+  wiped frame on the S31. A consumer that knows its next frame can have that
+  done while it idles:
+  - `epd_hl_prepare_begin()` returns a spare frame buffer to draw the next
+    frame into, and `epd_hl_prepare_finish()` builds its difference image
+    against the back buffer, counts the pairs and packs the page. A callback
+    can stop the work every 16 rows.
+  - `epd_hl_prepared_touch()` redoes the part of all three that belongs to
+    bytes of the frame the consumer changed afterwards (a status bar drawn at
+    the last moment). The pairs are kept as counts, so the set stays exact when
+    a pair leaves; it has to be, because the phases skipped at either end of a
+    draw follow from it. The packed page keeps its numbering of the pairs. A
+    pair that has left keeps its number at no cost; a pair without a number
+    drops the packed page, and the draw packs the page itself.
+  - `epd_hl_prepared_adopt()` makes the spare buffers the state's own (the
+    front and difference buffers change places with them) and
+    `epd_hl_update_screen_adopted()` draws without building the difference
+    image. `epd_draw_base_known()` is how the draw is told the pairs and given
+    the packed page.
+  - Every update drops a prepared frame, since it changes the back buffer the
+    frame was compared with.
+  - It costs four frame buffers of PSRAM (1.66 MB on this panel), allocated at
+    the first use and kept. `test` has no check for it; on a PC, frames
+    prepared from one page and touched into another were compared byte for
+    byte with frames built from the second page alone: front buffer,
+    difference image, set of pairs and packed page.
 - Timing of the last draw, for a consumer's log: `epd_hl_last_timing()`
   (difference image, draw, buffer copy) and `epd_lcd_get_cycle()` (phases run
   and their total time).

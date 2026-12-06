@@ -148,8 +148,16 @@ void epd_set_leading_skip(bool enable) {
     s_leading_skip_enabled = enable;
 }
 
+// FreeInk: a difference image whose pairs, and whose page packed for the
+// compact wipe, the caller worked out ahead (epd_draw_base_known).
+static const uint8_t* s_known_packed;
+static const uint8_t* s_known_packed_for;
+static uint8_t s_known_pair_of[EPD_COMPACT_PAIRS];
+static int s_known_pairs;
+
 void epd_leading_skip_discard(void) {
     s_present_for = NULL;
+    s_known_packed_for = NULL;
 }
 
 int epd_last_leading_skip(void) {
@@ -158,6 +166,20 @@ int epd_last_leading_skip(void) {
 
 int epd_last_trailing_skip(void) {
     return s_last_trailing_skip;
+}
+
+void epd_draw_base_known(
+    const uint8_t* data, const uint8_t* present, const uint8_t* packed, const uint8_t* pair_of, int pairs
+) {
+    memcpy(s_present, present, sizeof(s_present));
+    s_present_for = data;
+    s_known_packed_for = NULL;
+    if (packed != NULL && pair_of != NULL && pairs >= 0 && pairs <= EPD_COMPACT_PAIRS) {
+        s_known_packed = packed;
+        s_known_packed_for = data;
+        s_known_pairs = pairs;
+        memcpy(s_known_pair_of, pair_of, sizeof(s_known_pair_of));
+    }
 }
 
 static void build_first_active(const EpdWaveformPhases* phases) {
@@ -401,12 +423,21 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     }
     s_last_leading_skip = skip;
     s_present_for = NULL;
+    // FreeInk: a page packed ahead serves this draw of its difference image
+    // and no other.
+    const bool packed_known = s_known_packed_for == data;
+    s_known_packed_for = NULL;
     render_context.spatial_first_frame = skip;
     if (render_context.spatial_luts) {
         // FreeInk: the compact wipe, when the page has few enough pairs
         // (s_present is as leading_skip_frames left it). The packed page is
         // half a frame buffer of PSRAM, allocated at the first wipe and kept.
-        if (present_known) {
+        if (present_known && packed_known) {
+            // Packed by the caller, with its own numbering of the pairs.
+            memcpy(render_context.spatial_pair_of, s_known_pair_of, sizeof(s_known_pair_of));
+            render_context.spatial_packed = s_known_packed;
+            render_context.spatial_pairs = s_known_pairs;
+        } else if (present_known) {
             static uint8_t* packed;
             uint8_t code_of[256];
             const int pairs = epd_compact_codes(s_present, code_of, render_context.spatial_pair_of);

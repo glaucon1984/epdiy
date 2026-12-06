@@ -556,6 +556,18 @@ int epd_last_leading_skip(void);
 int epd_last_trailing_skip(void);
 /** Drops the pair statistics of a difference that is not drawn next. */
 void epd_leading_skip_discard(void);
+/**
+ * FreeInk: hands the next `epd_draw_base` of the difference image `data` what
+ * it would otherwise work out from it. `present[256]` flags every
+ * (to << 4) | from pair the image holds; it must be exact, because the phases
+ * skipped at either end follow from it. `packed`, when not NULL, is the image
+ * packed for the compact wipe: two 4-bit codes a byte, the first pixel's in the
+ * low nibble, code c standing for pair `pair_of[c]` of `pairs` (at most 16).
+ * A pair that has a code but no pixel is harmless. One draw uses it.
+ */
+void epd_draw_base_known(
+    const uint8_t* data, const uint8_t* present, const uint8_t* packed, const uint8_t* pair_of, int pairs
+);
 
 /**
  * Calculate a `MODE_PACKING_1PPB_DIFFERENCE` difference image

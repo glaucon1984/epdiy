@@ -64,6 +64,8 @@ extern "C" {
 
 #endif
 #pragma once
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "epdiy.h"
 
@@ -169,6 +171,74 @@ void epd_hl_waveform(EpdiyHighlevelState* state, const EpdWaveform* waveform);
  * copying the front buffer to the back buffer.
  */
 void epd_hl_last_timing(int* diff_us, int* draw_us, int* copy_us);
+
+/**
+ * FreeInk: a frame prepared ahead.
+ *
+ * A consumer that knows its next frame before it is asked for (a reader that
+ * has drawn the following page) can have the work epd_hl_update_screen_full()
+ * does before its first phase done while it idles: the difference image
+ * against the frame on the glass, the pairs it holds, and the page packed for
+ * the compact wipe. The update then goes straight to the draw.
+ *
+ *     uint8_t* fb = epd_hl_prepare_begin(&hl);   // NULL: no memory
+ *     ... draw the next frame into fb, as into the front buffer ...
+ *     epd_hl_prepare_finish(&hl, true, stop, ctx);
+ *
+ *     // later, when the frame is to be shown: change in fb what has to be
+ *     // different now, and tell which bytes
+ *     epd_hl_prepared_touch(&hl, first_byte, bytes);
+ *     if (epd_hl_prepared_adopt(&hl)) {
+ *         err = epd_hl_update_screen_adopted(&hl, mode, temperature);
+ *     }
+ *
+ * The prepared frame is compared with the back buffer as it was at
+ * epd_hl_prepare_finish(). Every update drops it, since it changes the back
+ * buffer; a caller that changes the back buffer itself must call
+ * epd_hl_prepared_discard(). The spare buffers are allocated at the first use
+ * and kept: four frame buffers of PSRAM with the packed page.
+ */
+
+/// The spare frame buffer to draw the next frame into, or NULL without memory.
+/// Any frame prepared before is dropped.
+uint8_t* epd_hl_prepare_begin(EpdiyHighlevelState* state);
+
+/// Builds the difference image of the spare frame buffer against the back
+/// buffer, and with `pack` the packed page of the compact wipe when the frame
+/// has few enough pairs. `stop`, when not NULL, is asked every 16 rows; if it
+/// returns true the work ends there and nothing is prepared. Returns true when
+/// the frame is ready.
+bool epd_hl_prepare_finish(
+    EpdiyHighlevelState* state, bool pack, bool (*stop)(void* context), void* context
+);
+
+/// True while a prepared frame is ready and no update has dropped it.
+bool epd_hl_prepared_ready(void);
+
+/// Drops the prepared frame.
+void epd_hl_prepared_discard(void);
+
+/// After the caller changed `bytes` bytes from byte `first` of the spare frame
+/// buffer of a ready frame: redoes their part of the difference image, the
+/// pair counts and the packed page. A pixel pair the packed page has no code
+/// for drops the packed page, and the update packs the page itself.
+void epd_hl_prepared_touch(EpdiyHighlevelState* state, size_t first, size_t bytes);
+
+/// Makes the prepared frame the front buffer (the two frame buffers and the
+/// two difference buffers change places, so epd_hl_get_framebuffer() returns
+/// another address from here on). Returns false, with nothing changed, when no
+/// frame is ready.
+bool epd_hl_prepared_adopt(EpdiyHighlevelState* state);
+
+/// epd_hl_update_screen_full() for the frame epd_hl_prepared_adopt() just made
+/// the front buffer: it draws without building the difference image. If
+/// anything was drawn since the adoption it is epd_hl_update_screen_full().
+enum EpdDrawError epd_hl_update_screen_adopted(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature
+);
+
+/// Where the time of the last epd_hl_prepare_finish() went, in microseconds.
+void epd_hl_prepare_timing(int* diff_us, int* pack_us);
 
 #ifdef __cplusplus
 }
