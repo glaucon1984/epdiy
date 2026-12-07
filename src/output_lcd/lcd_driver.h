@@ -56,6 +56,12 @@ int epd_lcd_white_border_pixels(void);
  * @brief 中止当前帧（停 LCD/GDMA），供超时路径使用
  */
 void epd_lcd_abort_frame();
+
+/// FreeInk: hold XSTL (start_pulse) at `level` as a GPIO while the panel is
+/// off, and give it back to LCD DE before the panel is driven again. For the
+/// board's power-off and power-on; not per frame.
+void epd_lcd_park_start_pulse(int level);
+void epd_lcd_attach_start_pulse(void);
 /**
  * Set the LCD pixel clock frequency in MHz.
  */

@@ -44,6 +44,8 @@ int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
 #include <driver/gpio.h>
 #include <esp_private/gpio.h>
 #include <esp_check.h>
+#include <esp_rom_gpio.h>
+#include <soc/gpio_sig_map.h>
 #include <esp_err.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
@@ -237,6 +239,21 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(void) {
 
 void epd_lcd_abort_frame(void) {
     lcd_finish_frame_from_isr();
+}
+
+// FreeInk: XSTL (start_pulse, LCD DE) held at `level` as a plain GPIO while
+// the panel is powered off, and given back to LCD DE when it is powered again.
+// Called by the board's power-off and power-on, never per frame: reattaching
+// at every frame start disturbed the page-turn wipe.
+void epd_lcd_park_start_pulse(int level) {
+    gpio_set_level(lcd.config.bus.start_pulse, level ? 1 : 0);
+    esp_rom_gpio_connect_out_signal(lcd.config.bus.start_pulse, SIG_GPIO_OUT_IDX, false, false);
+}
+
+void epd_lcd_attach_start_pulse(void) {
+    esp_rom_gpio_connect_out_signal(
+        lcd.config.bus.start_pulse, LCD_PERIPH_PANEL.de_sig, false, false
+    );
 }
 
 void epd_lcd_get_stream_stats(int* max_eof_gap_us,int* max_eof_work_us) {
