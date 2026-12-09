@@ -47,6 +47,10 @@ int my_waveform_tuned_set(const my_tuned_level_t levels[16]);
 void my_waveform_tuned_defaults(my_tuned_level_t levels[16]);
 // NULL until my_waveform_tuned_set() has succeeded.
 const EpdWaveform* my_waveform_tuned(void);
+// The table of my_waveform_tuned() without the top-up of unchanged white and
+// black, for a frame that follows another within seconds. NULL until
+// my_waveform_tuned_set() has succeeded, or when there was no memory for it.
+const EpdWaveform* my_waveform_tuned_plain(void);
 // Sleep settling: two black-only phases and a hold; white/gray targets are untouched.
 const EpdWaveform* my_waveform_black_settle(void);
 // Extreme: 30-phase, 8-gray GL only; GC uses the 16-gray profiles.

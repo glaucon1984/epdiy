@@ -274,8 +274,29 @@ static const EpdWaveform s_tuned_waveform = {
 };
 static uint8_t (*s_tuned_data)[16][4];
 
+// FreeInk: the same table without the top-up of unchanged white and black, for
+// a frame that follows another within seconds. A screen redrawn about twice a
+// second for minutes (a download's progress) otherwise pushes every pixel that
+// stays white toward white, and every one that stays black toward black, at
+// each frame, with nothing the other way.
+static EpdWaveformPhases s_tuned_plain_phases = { .phases = 0 };
+static const EpdWaveformPhases* s_tuned_plain_ranges[] = { &s_tuned_plain_phases };
+static const EpdWaveformMode s_tuned_plain_mode = {
+    .type = 2, .temp_ranges = 1, .range_data = s_tuned_plain_ranges,
+};
+static const EpdWaveformMode* s_tuned_plain_modes[] = { &s_tuned_plain_mode };
+static const EpdWaveform s_tuned_plain_waveform = {
+    .num_modes = 1, .num_temp_ranges = 1,
+    .mode_data = s_tuned_plain_modes, .temp_intervals = my_waveform_intervals,
+};
+static uint8_t (*s_tuned_plain_data)[16][4];
+
 const EpdWaveform* my_waveform_tuned(void) {
     return s_tuned_phases.phases > 0 ? &s_tuned_waveform : NULL;
+}
+
+const EpdWaveform* my_waveform_tuned_plain(void) {
+    return s_tuned_plain_phases.phases > 0 ? &s_tuned_plain_waveform : NULL;
 }
 
 #define MY_TUNED_HOLD 2
@@ -343,6 +364,21 @@ int my_waveform_tuned_set(const my_tuned_level_t levels[16]) {
     }
     s_tuned_phases.luts = (const uint8_t*)s_tuned_data;
     s_tuned_phases.phases = phases;
+    // The copy without the top-up: white staying white and black staying black
+    // are not driven. Without memory for it the driver keeps the table above.
+    if (!s_tuned_plain_data) {
+        s_tuned_plain_data = heap_caps_malloc(
+            (size_t)MY_TUNED_MAX_PHASES * 16 * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (s_tuned_plain_data) {
+        memcpy(s_tuned_plain_data, s_tuned_data, (size_t)MY_TUNED_MAX_PHASES * 16 * 4);
+        for (int f = 0; f < MY_TUNED_MAX_PHASES; ++f) {
+            s_tuned_plain_data[f][0][0] &= (uint8_t)~(3u << 6);  // black to black
+            s_tuned_plain_data[f][15][3] &= (uint8_t)~3u;        // white to white
+        }
+        s_tuned_plain_phases.luts = (const uint8_t*)s_tuned_plain_data;
+        s_tuned_plain_phases.phases = phases;
+    }
     return phases;
 }
 
