@@ -50,6 +50,9 @@ void epd_lcd_deinit();
 void epd_lcd_frame_done_cb(frame_done_func_t, void* payload);
 void epd_lcd_line_source_cb(line_cb_func_t, void* payload);
 void epd_lcd_start_frame();
+// Stream only `lines` lines starting at gate row `y0`; rows above are skipped
+// with fast gate pulses. The line source supplies the window's rows in order.
+void epd_lcd_start_frame_at(int y0, int lines);
 void epd_lcd_prime_white_border(bool enable);
 int epd_lcd_white_border_pixels(void);
 /**

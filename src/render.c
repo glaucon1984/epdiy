@@ -302,7 +302,8 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     int temperature,
     const bool* drawn_lines,
     const uint8_t* drawn_columns,
-    const EpdWaveform* waveform
+    const EpdWaveform* waveform,
+    const EpdRect* scan_window
 ) {
     if (waveform == NULL) {
         return EPD_DRAW_NO_PHASES_AVAILABLE;
@@ -341,6 +342,12 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     if (crop_to.width < 0 || crop_to.height < 0) {
         return EPD_DRAW_INVALID_CROP;
     }
+    // A scan window narrows what the LCD streams, while every mask and the
+    // producer's row indexing stay absolute and full-panel: the window
+    // machinery below only works over a full-frame `area` (see
+    // get_buffer_params, whose max_y formula assumes it).
+    assert(scan_window == NULL || (area.x == 0 && area.y == 0 && area.width >= epd_width() &&
+                                   area.height >= epd_height()));
 
     const bool crop = (crop_to.width > 0 && crop_to.height > 0);
     if (crop
@@ -406,7 +413,13 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
 
     render_context.lines_prepared = 0;
     render_context.lines_consumed = 0;
-    render_context.lines_total = rounded_display_height();
+    render_context.scan_offset = scan_window != NULL ? scan_window->y : 0;
+    // A window streams exactly its own rows; arbitrary counts run fine (the
+    // measured key windows are not multiples of eight).
+    render_context.lines_total = scan_window != NULL
+                                      ? min(scan_window->height,
+                                            rounded_display_height() - render_context.scan_offset)
+                                      : rounded_display_height();
     int skip = 0;
     int tail = 0;
     bool present_known = false;

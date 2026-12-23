@@ -295,7 +295,8 @@ static enum EpdDrawError update_screen_full(
         temperature,
         state->dirty_lines,
         state->dirty_columns,
-        state->waveform
+        state->waveform,
+        NULL
     );
 
     uint32_t t2 = esp_timer_get_time() / 1000;
@@ -391,6 +392,34 @@ EpdRect _inverse_rotated_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     return rotated;
 }
 
+// Copy the changed spans of dirty rows from the front buffer to the back
+// buffer so the back buffer keeps mirroring what the glass shows. A row is
+// taken whole (the diff drove every changed pixel on it); odd leading and
+// trailing nibbles merge instead of overwriting their neighbor.
+static void sync_back_fb(EpdiyHighlevelState* state, EpdRect area) {
+    const int buf_width = epd_width();
+    for (int l = area.y; l < area.y + area.height; l++) {
+        if (state->dirty_lines[l] <= 0) continue;
+        uint8_t* lfb = state->front_fb + buf_width / 2 * l;
+        uint8_t* lbb = state->back_fb + buf_width / 2 * l;
+
+        int x = area.x;
+        int x_last = area.x + area.width - 1;
+
+        if (x % 2) {
+            *(lbb + x / 2) = (*(lfb + x / 2) & 0xF0) | (*(lbb + x / 2) & 0x0F);
+            x += 1;
+        }
+
+        if (!(x_last % 2)) {
+            *(lbb + x_last / 2) = (*(lfb + x_last / 2) & 0x0F) | (*(lbb + x_last / 2) & 0xF0);
+            x_last -= 1;
+        }
+
+        memcpy(lbb + (x / 2), lfb + (x / 2), (x_last - x + 1) / 2);
+    }
+}
+
 enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect area) {
     assert(state != NULL);
     // A draw changes the back buffer a frame prepared ahead was compared with.
@@ -439,7 +468,8 @@ enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* state, enum EpdDrawMod
         temperature,
         state->dirty_lines,
         state->dirty_columns,
-        state->waveform
+        state->waveform,
+        NULL
     );
 
     uint32_t t2 = esp_timer_get_time() / 1000;
@@ -449,35 +479,78 @@ enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* state, enum EpdDrawMod
     diff_area.width = epd_width();
     diff_area.height = epd_height();
 
-    int buf_width = epd_width();
-
-    for (int l = diff_area.y; err == EPD_DRAW_SUCCESS && l < diff_area.y + diff_area.height; l++) {
-        if (state->dirty_lines[l] > 0) {
-            uint8_t* lfb = state->front_fb + buf_width / 2 * l;
-            uint8_t* lbb = state->back_fb + buf_width / 2 * l;
-
-            int x = diff_area.x;
-            int x_last = diff_area.x + diff_area.width - 1;
-
-            if (x % 2) {
-                *(lbb + x / 2) = (*(lfb + x / 2) & 0xF0) | (*(lbb + x / 2) & 0x0F);
-                x += 1;
-            }
-
-            if (!(x_last % 2)) {
-                *(lbb + x_last / 2) = (*(lfb + x_last / 2) & 0x0F) | (*(lbb + x_last / 2) & 0xF0);
-                x_last -= 1;
-            }
-
-            memcpy(lbb + (x / 2), lfb + (x / 2), (x_last - x + 1) / 2);
-        }
-    }
+    if (err == EPD_DRAW_SUCCESS) sync_back_fb(state, diff_area);
 
     uint32_t t3 = esp_timer_get_time() / 1000;
 
     ESP_LOGI(
         "epdiy",
         "diff: %dms, draw: %dms, buffer update: %dms, total: %dms",
+        t1 - ts,
+        t2 - t1,
+        t3 - t2,
+        t3 - ts
+    );
+    return err;
+}
+
+// Fast path for interactive edits: diff and scan only this window's rows.
+// The glass keeps whatever it already shows outside the window; a later
+// whole-panel pass redraws any DU-snapped grays exactly, as with any DU pass.
+enum EpdDrawError epd_hl_update_window(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect window
+) {
+    assert(state != NULL);
+
+    EpdRect area = window;
+    if (area.x < 0) area.x = 0;
+    if (area.y < 0) area.y = 0;
+    if (area.x + area.width > epd_width()) area.width = epd_width() - area.x;
+    if (area.y + area.height > epd_height()) area.height = epd_height() - area.y;
+    if (area.width <= 0 || area.height <= 0) return EPD_DRAW_INVALID_CROP;
+
+    uint32_t ts = esp_timer_get_time() / 1000;
+
+    EpdRect diff_area = epd_difference_image_cropped(
+        state->front_fb,
+        state->back_fb,
+        area,
+        state->difference_fb,
+        state->dirty_lines,
+        state->dirty_columns
+    );
+
+    if (diff_area.height == 0 || diff_area.width == 0) {
+        epd_leading_skip_discard();
+        return EPD_DRAW_SUCCESS;
+    }
+
+    uint32_t t1 = esp_timer_get_time() / 1000;
+
+    // The difference image and masks stay full-panel (absolute row indexing);
+    // the scan window narrows only what is streamed and scanned.
+    EpdRect full = epd_full_screen();
+    enum EpdDrawError err = epd_draw_base(
+        full,
+        state->difference_fb,
+        full,
+        MODE_PACKING_1PPB_DIFFERENCE | MODE_SKIP_UNCHANGED | mode,
+        temperature,
+        state->dirty_lines,
+        state->dirty_columns,
+        state->waveform,
+        &area
+    );
+
+    uint32_t t2 = esp_timer_get_time() / 1000;
+
+    if (err == EPD_DRAW_SUCCESS) sync_back_fb(state, full);
+
+    uint32_t t3 = esp_timer_get_time() / 1000;
+
+    ESP_LOGD(
+        "epdiy",
+        "window diff: %dms, draw: %dms, buffer update: %dms, total: %dms",
         t1 - ts,
         t2 - t1,
         t3 - t2,

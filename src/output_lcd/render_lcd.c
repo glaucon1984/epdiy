@@ -124,7 +124,7 @@ static bool start_scan(RenderContext_t* ctx) {
         return false;
     }
     epd_lcd_line_source_cb((line_cb_func_t)&retrieve_line_isr, ctx);
-    epd_lcd_start_frame();
+    epd_lcd_start_frame_at(ctx->scan_offset, ctx->lines_total);
     xSemaphoreGive(s_scan_lock);
     return true;
 }
@@ -350,6 +350,7 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     ctx->fault_reason = 0;
     ctx->current_frame = 0;
     ctx->lines_total = ctx->display_height;
+    ctx->scan_offset = 0;
     ctx->lines_consumed = 0;
     ctx->static_line_buffer = malloc(ctx->display_width / 4);
     assert(ctx->static_line_buffer != NULL);
@@ -443,6 +444,9 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
     for (l=thread_id; l<ctx->lines_total; l+=NUM_RENDER_THREADS) {
         if (atomic_load_explicit(&ctx->feed_cancelled, memory_order_acquire)) return;
         ctx->line_threads[l] = (uint8_t)thread_id;
+        // Stream line l carries image row scan_offset + l; queue bookkeeping
+        // stays in stream-line order.
+        const int row = ctx->scan_offset + l;
 
         // 预填够行后开扫，随后边扫边喂
         if (l == trigger_line) {
@@ -462,8 +466,8 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
             if (!start_scan(ctx)) return;
         }
 
-        if (l < min_y || l >= max_y
-            || (ctx->drawn_lines != NULL && !ctx->drawn_lines[l - area.y])) {
+        if (row < min_y || row >= max_y
+            || (ctx->drawn_lines != NULL && !ctx->drawn_lines[row - area.y])) {
             uint8_t* buf = NULL;
             int wait_iters = 0;
             while (buf == NULL) {
@@ -487,7 +491,7 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
             continue;
         }
 
-        const uint8_t* ptr = ptr_start + bytes_per_line * (l - min_y);
+        const uint8_t* ptr = ptr_start + bytes_per_line * (row - min_y);
 #if !CONFIG_IDF_TARGET_ESP32S31
         Cache_Start_DCache_Preload((uint32_t)ptr, ctx->display_width, 0);
 #endif
@@ -514,9 +518,10 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
         // FreeInk: time one row in 16 (see epd_lcd_get_feed_cost).
         const bool timed = (l & 30) == 0;
         const int64_t convert_start = timed ? esp_timer_get_time() : 0;
-        if(ctx->spatial_packed) spatial_compact_line(ctx,buf,l);
+        // The wipe's tables are indexed by image row, as the scan window's are.
+        if(ctx->spatial_packed) spatial_compact_line(ctx,buf,row);
         else if(ctx->spatial_luts) epd_spatial_line((const uint8_t*)lp,buf,ctx->display_width,
-            ctx->spatial_luts,ctx->spatial_bands,ctx->spatial_by_y,l);
+            ctx->spatial_luts,ctx->spatial_bands,ctx->spatial_by_y,row);
         else ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
         epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
         if (timed) {

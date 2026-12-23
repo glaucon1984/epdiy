@@ -148,6 +148,22 @@ enum EpdDrawError epd_hl_update_area(
 );
 
 /**
+ * Update a window of the screen to match the front framebuffer, scanning only
+ * the window's rows (the area call above still scans the whole panel).
+ * The glass outside the window keeps what it already shows; the front and back
+ * framebuffers stay full-panel and are indexed by absolute row.
+ *
+ * @param window: Row range to scan. Within the window's rows the diff covers
+ * 		the full line width, so every changed pixel of those rows drives,
+ * 		including columns outside the window; `x`/`width` bound the checked
+ * 		area, not the driven one. Pixels on other rows keep whatever the
+ * 		glass shows and wait for a whole-panel pass.
+ */
+enum EpdDrawError epd_hl_update_window(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect window
+);
+
+/**
  * Reset the front framebuffer to a white state.
  *
  * @param state: A reference to the `EpdiyHighlevelState` object used.

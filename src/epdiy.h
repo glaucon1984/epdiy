@@ -530,6 +530,10 @@ void epd_push_pixels(EpdRect area, short time, int color);
  * non-zero.
  * @param waveform: The waveform information to use for drawing.
  *      If you don't have special waveforms, use `EPD_BUILTIN_WAVEFORM`.
+ * @param scan_window: rows to stream and scan; NULL scans the whole panel.
+ *      The data, drawn_lines and drawn_columns stay full-panel and are indexed
+ *      by absolute row, so a window only narrows what is streamed. Requires
+ *      a full-frame `area` (checked by assertion); the row indexing assumes it.
  * @returns `EPD_DRAW_SUCCESS` on sucess, a combination of error flags otherwise.
  */
 enum EpdDrawError epd_draw_base(
@@ -540,7 +544,8 @@ enum EpdDrawError epd_draw_base(
     int temperature,
     const bool* drawn_lines,
     const uint8_t* drawn_columns,
-    const EpdWaveform* waveform
+    const EpdWaveform* waveform,
+    const EpdRect* scan_window
 );
 
 /**

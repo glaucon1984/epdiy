@@ -28,6 +28,9 @@ typedef struct {
     atomic_int lines_prepared;
     volatile int lines_consumed;
     int lines_total;
+    /// Image row of stream line 0. A windowed pass streams only a slice of
+    /// rows; 0 with lines_total == rounded display height is a full pass.
+    int scan_offset;
 
     /// frame currently in the current update cycle
     int current_frame;

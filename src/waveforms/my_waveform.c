@@ -496,6 +496,11 @@ static const EpdWaveform s_short_du_waveform = {
     .num_modes=1, .num_temp_ranges=1, .mode_data=s_short_du_modes, .temp_intervals=my_waveform_intervals,
 };
 const EpdWaveform* my_waveform_short_du(void) { return &s_short_du_waveform; }
+// The short DU table's action for a pixel that changes, and none for one
+// that stays: the tables built from it keep their own same-color handling.
+static int short_du_change(int f, int to, int from) {
+    return to == from ? 0 : lut_get(s_short_du_data, f, to, from);
+}
 
 static uint8_t s_fast_du_data[14][16][4];
 static const EpdWaveformPhases s_fast_du_phases = {
@@ -557,7 +562,7 @@ const EpdWaveform* my_waveform_wipe_gl(int profile) {
     memset(data[slot],0,(erase+gl->phases)*16*4);
     for(int to=0;to<16;++to) for(int old=0;old<16;++old) {
         for(int f=0;f<erase;++f)
-            lut_or(data[slot],f,to,old,lut_get(slot>=2 ? s_short_du_data : my_du_25_0_data,f,15,old));
+            lut_or(data[slot],f,to,old,slot>=2 ? short_du_change(f,15,old) : lut_get(my_du_25_0_data,f,15,old));
         for(int f=0;f<gl->phases;++f) {
             const int action=(gl->luts[(f*16+to)*4+3])&3; // source white (15)
             lut_or(data[slot],erase+f,to,old,action);
@@ -589,11 +594,17 @@ static void wipe_build(void) {
                 lut_get(my_du_25_0_data,f,0,15));
         }
         for(int f=0;f<8;++f) {
-            if(s_reveal_short_data) lut_or(s_reveal_short_data,band+f,band,code,lut_get(s_short_du_data,f,15,old));
-            if(s_reveal_short_data && (code&2)) lut_or(s_reveal_short_data,band+8+f,band,code,lut_get(s_short_du_data,f,0,15));
+            if(s_reveal_short_data) lut_or(s_reveal_short_data,band+f,band,code,short_du_change(f,15,old));
+            if(s_reveal_short_data && (code&2)) lut_or(s_reveal_short_data,band+8+f,band,code,short_du_change(f,0,15));
         }
     }
 }
+// White staying white gets two white phases at the start of every short DU
+// frame. Each frame the panel scans darkens undriven white a little, most
+// along the panel's edges (Metalio E-Ink4-Plus: about 8% after 12 frames),
+// and this takes it back. The phases must not be the table's last: placed
+// there they turned the whole screen gray.
+#define MY_SHORT_DU_WHITE_TOP_UP 2
 static void short_du_build(void) {
     for (int to=0;to<16;++to) for (int from=0;from<16;++from) {
         if (to==from) continue;
@@ -605,5 +616,6 @@ static void short_du_build(void) {
         for (int f=0;f<fast_frames;++f) lut_or(s_fast_du_data,f,to,from,action);
     }
     for (int f=4;f<8;++f) lut_or(s_short_du_data,f,0,0,1);
+    for (int f=0;f<MY_SHORT_DU_WHITE_TOP_UP;++f) lut_or(s_short_du_data,f,15,15,2);
     for (int f=10;f<14;++f) lut_or(s_fast_du_data,f,0,0,1);
 }

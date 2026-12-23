@@ -132,7 +132,7 @@ void test_8ppB() {
     // in the second update, black pixels are no-ops.
     epd_poweron();
     mode = MODE_PACKING_8PPB | MODE_DU | PREVIOUSLY_WHITE;
-    checkError(epd_draw_base(area, framebuffer, area, mode, 25, NULL, NULL, &epdiy_ED047TC2));
+    checkError(epd_draw_base(area, framebuffer, area, mode, 25, NULL, NULL, &epdiy_ED047TC2, NULL));
     epd_poweroff();
 
     // draw white triangles on the black background
@@ -140,7 +140,7 @@ void test_8ppB() {
 
     epd_poweron();
     mode = MODE_PACKING_8PPB | MODE_DU | PREVIOUSLY_BLACK;
-    checkError(epd_draw_base(area, framebuffer, area, mode, 25, NULL, NULL, &epdiy_ED047TC2));
+    checkError(epd_draw_base(area, framebuffer, area, mode, 25, NULL, NULL, &epdiy_ED047TC2, NULL));
     epd_poweroff();
 }
 
@@ -170,7 +170,7 @@ void test_2ppB() {
     epd_poweron();
     mode = MODE_PACKING_2PPB | MODE_DU | PREVIOUSLY_WHITE;
     checkError(
-        epd_draw_base(area, framebuffer, area, mode, 25, NULL, drawn_columns, &epdiy_ED047TC2)
+        epd_draw_base(area, framebuffer, area, mode, 25, NULL, drawn_columns, &epdiy_ED047TC2, NULL)
     );
     epd_poweroff();
 
@@ -180,7 +180,7 @@ void test_2ppB() {
     epd_poweron();
     mode = MODE_PACKING_2PPB | MODE_DU | PREVIOUSLY_BLACK;
     checkError(
-        epd_draw_base(area, framebuffer, area, mode, 25, NULL, drawn_columns, &epdiy_ED047TC2)
+        epd_draw_base(area, framebuffer, area, mode, 25, NULL, drawn_columns, &epdiy_ED047TC2, NULL)
     );
     epd_poweroff();
 
