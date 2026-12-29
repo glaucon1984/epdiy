@@ -26,6 +26,10 @@
 #define MY_TRIM_SAT_CUT 5
 #define MY_TRIM_WHITE_SAT_CUT 0
 #define MY_TRIM_HOLD 3
+// FreeInk: the cuts of the trimmed table for a black page, the mirror image of
+// the two above (see my_waveform_fast_dark in my_waveform.h).
+#define MY_TRIM_DARK_SAT_CUT 0
+#define MY_TRIM_DARK_WHITE_SAT_CUT 5
 #define MY_GC16_FRAMES MY_FULL_GC16_FRAMES
 #define MY_GL16_FRAMES MY_FULL_GL16_FRAMES
 
@@ -179,6 +183,41 @@ const EpdWaveform* my_waveform_fast_start(void) {
     return s_start_gc_phases.phases > 0 ? &s_start_waveform : NULL;
 }
 
+// FreeInk: the trimmed table and its start-aligned copy for a black page (see
+// my_waveform_fast_dark in my_waveform.h). DU and GL are the white page's.
+static EpdWaveformPhases s_fast_dark_gc_phases = { .phases = 0 };
+static const EpdWaveformPhases* s_fast_dark_gc_ranges[] = { &s_fast_dark_gc_phases };
+static const EpdWaveformMode s_fast_dark_gc_mode = {
+    .type = 2, .temp_ranges = 1, .range_data = s_fast_dark_gc_ranges,
+};
+static const EpdWaveformMode* s_fast_dark_modes[] = {
+    &s_du_mode, &s_fast_dark_gc_mode, &s_fast_gl_mode,
+};
+static const EpdWaveform s_fast_dark_waveform = {
+    .num_modes = 3, .num_temp_ranges = 1,
+    .mode_data = s_fast_dark_modes, .temp_intervals = my_waveform_intervals,
+};
+static EpdWaveformPhases s_start_dark_gc_phases = { .phases = 0 };
+static const EpdWaveformPhases* s_start_dark_gc_ranges[] = { &s_start_dark_gc_phases };
+static const EpdWaveformMode s_start_dark_gc_mode = {
+    .type = 2, .temp_ranges = 1, .range_data = s_start_dark_gc_ranges,
+};
+static const EpdWaveformMode* s_start_dark_modes[] = {
+    &s_du_mode, &s_start_dark_gc_mode, &s_fast_gl_mode,
+};
+static const EpdWaveform s_start_dark_waveform = {
+    .num_modes = 3, .num_temp_ranges = 1,
+    .mode_data = s_start_dark_modes, .temp_intervals = my_waveform_intervals,
+};
+
+const EpdWaveform* my_waveform_fast_dark(void) {
+    return s_fast_dark_gc_phases.luts ? &s_fast_dark_waveform : NULL;
+}
+
+const EpdWaveform* my_waveform_fast_start_dark(void) {
+    return s_start_dark_gc_phases.phases > 0 ? &s_start_dark_waveform : NULL;
+}
+
 // First and last phase of `src` that drive the pair; false when none does.
 static bool active_span(const uint8_t (*src)[16][4], int frames, int to, int from, int* first, int* last) {
     *first = -1;
@@ -259,6 +298,53 @@ static void gc16_adjust_endpoint_transitions(uint8_t (*data)[16][4], int frames)
             break;
         }
     }
+}
+
+// FreeInk: the opposite, for a black page: shorten black-to-white by one phase
+// and extend white-to-black by one.
+static void gc16_adjust_endpoint_transitions_for_black(uint8_t (*data)[16][4], int frames) {
+    for (int f = frames - 2; f >= 0; --f) {
+        if (lut_get(data, f, 15, 0) == 2) {
+            data[f][15][0] &= (uint8_t)~(3u << 6);
+            break;
+        }
+    }
+    for (int f = frames - 3; f >= 0; --f) {
+        if (lut_get(data, f, 0, 15) == 1 && lut_get(data, f + 1, 0, 15) == 0) {
+            lut_or(data, f + 1, 0, 15, 1);
+            break;
+        }
+    }
+}
+
+// FreeInk: builds the trimmed table and its start-aligned copy for a black
+// page. Without memory, or if the cuts do not fit, a black page keeps the
+// white page's tables.
+static void fast_dark_build(void) {
+    // Two tables of at most MY_FULL_GC16_FRAMES phases, one after the other.
+    uint8_t (*dark)[16][4] = heap_caps_malloc(2 * sizeof(s_gc16_data), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!dark) {
+        ESP_LOGW(TAG, "black-page waveform allocation failed; the white page's retained");
+        return;
+    }
+    const my_waveform_trim_t trim = {
+        .erase_max = MY_TRIM_ERASE_MAX, .sat_cut = MY_TRIM_DARK_SAT_CUT,
+        .white_sat_cut = MY_TRIM_DARK_WHITE_SAT_CUT, .hold = MY_TRIM_HOLD,
+    };
+    const int gc = my_waveform_trim(&my_gc_25_0, &trim, dark);
+    if (gc < 3) {
+        ESP_LOGW(TAG, "black-page waveform does not fit; the white page's retained");
+        heap_caps_free(dark);
+        return;
+    }
+    gc16_reinforce_same_color(dark, gc);
+    gc16_adjust_endpoint_transitions_for_black(dark, gc);
+    s_fast_dark_gc_phases.phases = gc;
+    s_fast_dark_gc_phases.luts = (const uint8_t*)dark;
+    uint8_t (*start)[16][4] = dark + MY_FULL_GC16_FRAMES;
+    const int phases = start_align_build(dark, gc, start);
+    s_start_dark_gc_phases.luts = (const uint8_t*)start;
+    s_start_dark_gc_phases.phases = phases;
 }
 
 // --- tunable 16-level GC (see my_waveform.h) ---
@@ -470,6 +556,7 @@ void my_waveform_init(void) {
         s_start_gc_phases.luts = (const uint8_t*)start;
         s_start_gc_phases.phases = phases;
     }
+    fast_dark_build();
 }
 
 // Extreme GL uses eight optical grays; GC always uses the 16-gray profiles.

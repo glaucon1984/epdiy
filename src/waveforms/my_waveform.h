@@ -16,6 +16,18 @@ const EpdWaveform* my_waveform_fast(void);
 // black and white get their top-up after the black/white changes. DU and GL
 // are the trimmed table's. NULL if unavailable.
 const EpdWaveform* my_waveform_fast_start(void);
+
+// FreeInk: the trimmed table and its start-aligned copy for a black page
+// (white text on black, as with inverted output). The trimmed table favours
+// white: a pixel going to black loses 5 of its 17 black phases and one more,
+// a pixel going to white keeps its 17 and gains one, 11 against 18. On a white
+// page that draws text quickly and erases it thoroughly. On a black page it is
+// the wrong way round, and erased text stays lighter than the black around
+// it. These two are the mirror image: 18 phases to black, 11 to white. Their
+// top-up of pixels that stay is the same two phases. NULL when they could not
+// be built: use the white page's.
+const EpdWaveform* my_waveform_fast_dark(void);
+const EpdWaveform* my_waveform_fast_start_dark(void);
 // Tunable 16-level GC, for calibrating gray levels on the glass. Every pixel
 // that changes is first cleared to white and then driven to its level from
 // white, so each level is defined by its own three numbers. levels[] is
